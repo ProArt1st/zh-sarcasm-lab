@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="application-name" content="zh-sarcasm-lab" />
+  <title>中文情感识别小工具</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="page-wrap">
+    <div class="window-shell">
+      <header class="window-bar">
+        <div class="window-dots" aria-hidden="true">
+          <span class="dot dot-red"></span>
+          <span class="dot dot-amber"></span>
+          <span class="dot dot-teal"></span>
+        </div>
+        <h1 class="window-title">中文情感识别小工具</h1>
+      </header>
+
+      <main class="window-body">
+        <section class="input-section">
+          <form id="analyze-form" class="input-row">
+            <input
+              id="text-input"
+              class="text-input"
+              type="text"
+              placeholder="输入中文句子，或点选预设案例..."
+              autocomplete="off"
+            />
+            <button id="submit-btn" class="primary-btn" type="submit">
+              <span class="btn-icon">&#9654;</span>
+              <span id="submit-label">测一测</span>
+            </button>
+          </form>
+
+          <div class="toolbar-row">
+            <div class="preset-block">
+              <span class="block-label">快捷预设案例</span>
+              <div id="preset-list" class="preset-list"></div>
+            </div>
+
+            <div class="mode-block" role="group" aria-label="演示模式切换">
+              <span class="block-label">展示模式</span>
+              <div class="mode-switch">
+                <button type="button" class="mode-btn active" data-mode="both">双模型对比</button>
+                <button type="button" class="mode-btn" data-mode="snownlp">仅传统词频</button>
+                <button type="button" class="mode-btn" data-mode="roberta">仅上下文语义</button>
+              </div>
+            </div>
+          </div>
+
+          <p id="error-msg" class="error-msg" hidden></p>
+        </section>
+
+        <section id="result-section" class="result-section" hidden>
+          <div id="disagree-banner" class="disagree-banner" hidden>
+            <span class="disagree-dot"></span>
+            <span id="disagree-text"></span>
+          </div>
+
+          <div id="cards-grid" class="cards-grid">
+            <article id="card-snownlp" class="model-card card-amber">
+              <div class="card-head">
+                <h2>传统词频模型</h2>
+                <span id="snow-badge" class="verdict-badge">--</span>
+              </div>
+              <div class="bar-track" aria-hidden="true">
+                <div id="snow-bar" class="bar-fill bar-amber"></div>
+              </div>
+              <div class="card-metrics">
+                <span>正面倾向得分：<strong id="snow-prob">--</strong></span>
+                <span class="metric-note">词袋数词频 · 孤立看词</span>
+              </div>
+              <div class="card-words-wrap">
+                <div class="card-words-head">
+                  <span>逐词分值</span>
+                  <div class="legend-row">
+                    <span class="legend-item"><i class="legend-swatch swatch-pos"></i>≥0.6 正面</span>
+                    <span class="legend-item"><i class="legend-swatch swatch-neg"></i>≤0.4 负面</span>
+                    <span class="legend-item"><i class="legend-swatch swatch-stop"></i>停用词</span>
+                  </div>
+                </div>
+                <div id="snow-words-grid" class="words-grid"></div>
+              </div>
+            </article>
+
+            <article id="card-roberta" class="model-card card-teal">
+              <div class="card-head">
+                <h2>上下文语义模型</h2>
+                <span id="roberta-badge" class="verdict-badge">--</span>
+              </div>
+              <div class="bar-track" aria-hidden="true">
+                <div id="roberta-bar" class="bar-fill bar-teal"></div>
+              </div>
+              <div class="card-metrics">
+                <span>正面概率：<strong id="roberta-pos">--</strong> · 置信度：<strong id="roberta-conf">--</strong></span>
+                <span class="metric-note">理解整句语境 · 捕捉前后反转</span>
+              </div>
+              <div class="card-words-wrap">
+                <div class="card-words-head">
+                  <span>关键影响词</span>
+                  <div class="legend-row">
+                    <span class="legend-item"><i class="legend-swatch swatch-pos"></i>≥+0.05 拉正</span>
+                    <span class="legend-item"><i class="legend-swatch swatch-neg"></i>≤-0.05 拉负</span>
+                    <span class="legend-item"><i class="legend-swatch swatch-stop"></i>弱影响</span>
+                  </div>
+                </div>
+                <div id="roberta-words-grid" class="words-grid"></div>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <section id="empty-state" class="empty-state">
+          点选上方预设案例，或输入句子开始检测。
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
