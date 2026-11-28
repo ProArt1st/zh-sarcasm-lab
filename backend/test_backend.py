@@ -56,6 +56,29 @@ class BackendTestCase(unittest.TestCase):
         cls.server.server_close()
         cls.tmp_dir.cleanup()
 
+    def _assert_valid_words(self, words: list[dict[str, object]]) -> None:
+        self.assertGreater(len(words), 0)
+        for item in words:
+            self.assertEqual(
+                set(item.keys()),
+                {"word", "is_stopword", "snownlp_prob", "roberta_impact"},
+            )
+            self.assertIsInstance(item["word"], str)
+            self.assertIsInstance(item["is_stopword"], bool)
+            if item["is_stopword"]:
+                self.assertIsNone(item["snownlp_prob"])
+            else:
+                prob = item["snownlp_prob"]
+                self.assertIsInstance(prob, float)
+                assert isinstance(prob, float)
+                self.assertGreaterEqual(prob, 0.0)
+                self.assertLessEqual(prob, 1.0)
+            impact = item["roberta_impact"]
+            self.assertIsInstance(impact, float)
+            assert isinstance(impact, float)
+            self.assertGreaterEqual(impact, -1.0)
+            self.assertLessEqual(impact, 1.0)
+
     def test_analyze_preset_examples(self) -> None:
         for item in self.config.examples:
             result = self.analyzer.analyze(item["text"])
@@ -64,6 +87,11 @@ class BackendTestCase(unittest.TestCase):
             self.assertIn(result["roberta"]["label"], ("正面", "负面"))
             self.assertIsInstance(result["disagree"], bool)
             self.assertGreaterEqual(result["elapsed_ms"], 0.0)
+            self._assert_valid_words(result["words"])
+
+    def test_analyze_single_word_edge_case(self) -> None:
+        result = self.analyzer.analyze("真棒")
+        self._assert_valid_words(result["words"])
 
     def test_analyze_empty_raises(self) -> None:
         with self.assertRaises(ValueError):
@@ -89,6 +117,7 @@ class BackendTestCase(unittest.TestCase):
         self.assertEqual(data["roberta"]["label"], "负面")
         self.assertEqual(data["snownlp"]["label"], "中性")
         self.assertTrue(data["disagree"])
+        self._assert_valid_words(data["words"])
 
     def test_http_analyze_empty_returns_400(self) -> None:
         body = json.dumps({"text": "   "}).encode("utf-8")
@@ -135,16 +164,20 @@ class BackendTestCase(unittest.TestCase):
             )
             a1 = SarcasmAnalyzer(cfg)
             r1 = a1.analyze("第一句测试")
-            self.assertEqual(set(r1.keys()), {"text", "snownlp", "roberta", "disagree", "elapsed_ms"})
+            self.assertEqual(
+                set(r1.keys()),
+                {"text", "snownlp", "roberta", "disagree", "words", "elapsed_ms"},
+            )
             a1.analyze("第二句测试")
             a1.analyze("第三句测试")
             self.assertTrue(cache_file.is_file())
 
             # 重建实例应从磁盘读取缓存且仅保留最近 2 条（不触发模型推理）
             a2 = SarcasmAnalyzer(cfg)
-            with patch.object(a2, "_classify_roberta", side_effect=AssertionError("不应重新推理")):
+            with patch.object(a2, "_predict_roberta_batch", side_effect=AssertionError("不应重新推理")):
                 cached_hit = a2.analyze("第三句测试")
                 self.assertEqual(cached_hit["text"], "第三句测试")
+                self._assert_valid_words(cached_hit["words"])
 
             # 阈值配置变化时旧缓存应失效
             changed_cfg = AppConfig(
