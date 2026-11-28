@@ -1,4 +1,4 @@
-"""纯离线情感对比推理模块：SnowNLP + INT8 量化 ONNX 模型（带本地结果缓存）。"""
+"""纯离线情感对比推理模块：SnowNLP + INT8 量化 ONNX 模型（支持逐词打分与本地缓存）。"""
 
 from __future__ import annotations
 
@@ -11,13 +11,16 @@ from typing import Any
 import numpy as np
 import onnxruntime as ort
 from snownlp import SnowNLP
+from snownlp.sentiment import classifier as snow_classifier
 from tokenizers import Tokenizer
 
 from backend.config import AppConfig
 
+MAX_ATTRIBUTION_WORDS = 64
+
 
 class SarcasmAnalyzer:
-    """封装 SnowNLP 与 ONNX RoBERTa 双模型推理，并透明缓存最近分析结果。"""
+    """封装 SnowNLP 与 ONNX RoBERTa 双模型推理、逐词打分及本地结果缓存。"""
 
     def __init__(self, config: AppConfig) -> None:
         self._config = config
@@ -49,7 +52,7 @@ class SarcasmAnalyzer:
     def _build_signature(self) -> str:
         stat = self._config.onnx_path.stat()
         return (
-            f"{self._config.onnx_path.name}|{stat.st_size}|{stat.st_mtime_ns}|"
+            f"v2|{self._config.onnx_path.name}|{stat.st_size}|{stat.st_mtime_ns}|"
             f"{self._config.max_length}|{self._config.positive_threshold}|"
             f"{self._config.negative_threshold}"
         )
@@ -83,6 +86,7 @@ class SarcasmAnalyzer:
             and isinstance(entry.get("snownlp"), dict)
             and isinstance(entry.get("roberta"), dict)
             and isinstance(entry.get("disagree"), bool)
+            and isinstance(entry.get("words"), list)
         )
 
     def _save_cache(self) -> None:
@@ -119,25 +123,68 @@ class SarcasmAnalyzer:
             "positive_prob": round(score, 3),
         }
 
-    def _classify_roberta(self, text: str) -> dict[str, Any]:
-        encoded = self._tokenizer.encode(text)
+    def _predict_roberta_batch(self, texts: list[str]) -> np.ndarray:
+        encodings = [self._tokenizer.encode(t) for t in texts]
+        batch_size = len(encodings)
+        max_len = max(len(enc.ids) for enc in encodings)
+
+        input_ids = np.zeros((batch_size, max_len), dtype=np.int64)
+        attention_mask = np.zeros((batch_size, max_len), dtype=np.int64)
+        token_type_ids = np.zeros((batch_size, max_len), dtype=np.int64)
+
+        for idx, enc in enumerate(encodings):
+            seq_len = len(enc.ids)
+            input_ids[idx, :seq_len] = enc.ids
+            attention_mask[idx, :seq_len] = enc.attention_mask
+            token_type_ids[idx, :seq_len] = enc.type_ids
+
         feed: dict[str, np.ndarray] = {
-            "input_ids": np.array([encoded.ids], dtype=np.int64),
-            "attention_mask": np.array([encoded.attention_mask], dtype=np.int64),
+            "input_ids": input_ids,
+            "attention_mask": attention_mask,
         }
         if "token_type_ids" in self._input_names:
-            feed["token_type_ids"] = np.array([encoded.type_ids], dtype=np.int64)
+            feed["token_type_ids"] = token_type_ids
 
         raw_logits = self._session.run(["logits"], feed)[0]
         if not isinstance(raw_logits, np.ndarray):
             raise TypeError(f"模型输出类型异常：{type(raw_logits)}")
-        logits = raw_logits[0]
-        exp_logits = np.exp(logits - np.max(logits))
-        probs = exp_logits / np.sum(exp_logits)
 
-        # id2label: 0 -> Negative, 1 -> Positive
-        neg_prob = float(probs[0])
-        pos_prob = float(probs[1])
+        exp_logits = np.exp(raw_logits - np.max(raw_logits, axis=1, keepdims=True))
+        return exp_logits / np.sum(exp_logits, axis=1, keepdims=True)
+
+    @staticmethod
+    def _segment_words(text: str) -> list[str]:
+        words = [word for word in SnowNLP(text).words if word.strip()]
+        return words if words else list(text)
+
+    @staticmethod
+    def _build_masked_texts(text: str, words: list[str]) -> list[str]:
+        masked: list[str] = []
+        cursor = 0
+        for word in words:
+            idx = text.find(word, cursor)
+            if idx != -1:
+                masked.append(text[:idx] + text[idx + len(word) :])
+                cursor = idx + len(word)
+            else:
+                masked.append(text.replace(word, "", 1))
+        return masked
+
+    @staticmethod
+    def _score_snownlp_word(word: str) -> tuple[bool, float | None]:
+        if not snow_classifier.handle(word):
+            return True, None
+        return False, round(float(SnowNLP(word).sentiments), 3)
+
+    def _analyze_with_words(self, text: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        words = self._segment_words(text)
+        attributed_words = words[:MAX_ATTRIBUTION_WORDS]
+        masked_texts = self._build_masked_texts(text, attributed_words)
+
+        probs = self._predict_roberta_batch([text, *masked_texts])
+        neg_prob = float(probs[0, 0])
+        pos_prob = float(probs[0, 1])
+
         if pos_prob >= neg_prob:
             label = "正面"
             confidence = pos_prob
@@ -145,15 +192,32 @@ class SarcasmAnalyzer:
             label = "负面"
             confidence = neg_prob
 
-        return {
+        roberta_res = {
             "label": label,
             "confidence": round(confidence, 3),
             "positive_prob": round(pos_prob, 3),
             "negative_prob": round(neg_prob, 3),
         }
 
+        word_scores: list[dict[str, Any]] = []
+        for idx, word in enumerate(words):
+            is_stopword, snow_prob = self._score_snownlp_word(word)
+            if idx < len(attributed_words):
+                impact = round(pos_prob - float(probs[idx + 1, 1]), 3)
+            else:
+                impact = 0.0
+            word_scores.append(
+                {
+                    "word": word,
+                    "is_stopword": is_stopword,
+                    "snownlp_prob": snow_prob,
+                    "roberta_impact": impact,
+                }
+            )
+        return roberta_res, word_scores
+
     def analyze(self, text: str) -> dict[str, Any]:
-        """对单条中文文本同时运行两个模型并返回对比结果。"""
+        """对单条中文文本同时运行两个模型，返回整体与逐词对比结果。"""
         cleaned = text.strip()
         if not cleaned:
             raise ValueError("请输入待检测的中文文本")
@@ -169,11 +233,12 @@ class SarcasmAnalyzer:
                     "snownlp": dict(entry["snownlp"]),
                     "roberta": dict(entry["roberta"]),
                     "disagree": bool(entry["disagree"]),
+                    "words": [dict(item) for item in entry["words"]],
                     "elapsed_ms": elapsed_ms,
                 }
 
             snow_res = self._classify_snownlp(cleaned)
-            roberta_res = self._classify_roberta(cleaned)
+            roberta_res, word_scores = self._analyze_with_words(cleaned)
             disagree = snow_res["label"] != roberta_res["label"]
 
             if self._cache_active():
@@ -181,6 +246,7 @@ class SarcasmAnalyzer:
                     "snownlp": dict(snow_res),
                     "roberta": dict(roberta_res),
                     "disagree": disagree,
+                    "words": [dict(item) for item in word_scores],
                 }
                 while len(self._cache) > self._config.cache_max_entries:
                     self._cache.popitem(last=False)
@@ -192,5 +258,6 @@ class SarcasmAnalyzer:
             "snownlp": snow_res,
             "roberta": roberta_res,
             "disagree": disagree,
+            "words": word_scores,
             "elapsed_ms": elapsed_ms,
         }
