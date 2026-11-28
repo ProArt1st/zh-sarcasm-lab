@@ -66,14 +66,76 @@
     "negative_prob": 0.745
   },
   "disagree": true,
-  "elapsed_ms": 18.4
+  "words": [
+    {
+      "word": "快递",
+      "is_stopword": false,
+      "snownlp_prob": 0.236,
+      "roberta_impact": -0.658
+    },
+    {
+      "word": "速度",
+      "is_stopword": false,
+      "snownlp_prob": 0.754,
+      "roberta_impact": -0.691
+    },
+    {
+      "word": "真",
+      "is_stopword": false,
+      "snownlp_prob": 0.531,
+      "roberta_impact": 0.17
+    },
+    {
+      "word": "快",
+      "is_stopword": false,
+      "snownlp_prob": 0.716,
+      "roberta_impact": 0.226
+    },
+    {
+      "word": "，",
+      "is_stopword": true,
+      "snownlp_prob": null,
+      "roberta_impact": 0.163
+    },
+    {
+      "word": "整整",
+      "is_stopword": false,
+      "snownlp_prob": 0.474,
+      "roberta_impact": 0.14
+    },
+    {
+      "word": "走",
+      "is_stopword": false,
+      "snownlp_prob": 0.583,
+      "roberta_impact": -0.247
+    },
+    {
+      "word": "了",
+      "is_stopword": true,
+      "snownlp_prob": null,
+      "roberta_impact": 0.197
+    },
+    {
+      "word": "一个",
+      "is_stopword": false,
+      "snownlp_prob": 0.505,
+      "roberta_impact": 0.162
+    },
+    {
+      "word": "星期",
+      "is_stopword": false,
+      "snownlp_prob": 0.363,
+      "roberta_impact": -0.204
+    }
+  ],
+  "elapsed_ms": 30.1
 }
 ```
 
 ### 字段说明
 | 字段 | 类型 | 说明 |
 | :--- | :--- | :--- |
-| `text` | `string` | 去除首尾空白后的输入文本 |
+| `text` | `string` | 实际分析文本，已去除首尾空白 |
 | `snownlp.label` | `string` | `"正面"`、`"负面"` 或 `"中性"`，阈值由 `config.json` 控制 |
 | `snownlp.positive_prob` | `float` | `SnowNLP` 正面概率，范围 0 ~ 1，保留 3 位小数 |
 | `roberta.label` | `string` | `"正面"` 或 `"负面"` |
@@ -81,6 +143,11 @@
 | `roberta.positive_prob` | `float` | 预测为正面的概率 |
 | `roberta.negative_prob` | `float` | 预测为负面的概率 |
 | `disagree` | `boolean` | 两个模型判定结论是否不一致，可用于前端高亮提示 |
+| `words` | `array` | 按原文顺序排列的拆词与逐词打分列表 |
+| `words[].word` | `string` | 拆分出的词语或标点 |
+| `words[].is_stopword` | `boolean` | 是否在 `SnowNLP` 中被视为停用词或标点过滤 |
+| `words[].snownlp_prob` | `float \| null` | `SnowNLP` 单词正面概率，范围 0 ~ 1；停用词或标点为 `null` |
+| `words[].roberta_impact` | `float` | 语义模型移除该词前后正面概率的变化量，范围 -1 ~ 1；正值拉向正面，负值拉向负面 |
 | `elapsed_ms` | `float` | 本次推理耗时，单位毫秒 |
 
 - **错误响应 400**（输入为空或非法 JSON）：
