@@ -14,21 +14,52 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from .demo import BertBaseline, RawPrediction, SnowNlpBaseline, split_sentences
+from . import lexicon
+from .demo import (
+    _CLAUSE_RE,
+    _RHETORICAL_RE,
+    BertBaseline,
+    RawPrediction,
+    SnowNlpBaseline,
+    _feature_text,
+    _scan,
+    split_sentences,
+)
 
 log = logging.getLogger("sentiscope.models")
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_BERT_DIR = ROOT / "checkpoints" / "bert-base-chinese-chnsenticorp"
 BERT_MODEL_ENV = "SENTI_BERT_MODEL"
+ONNX_MODEL_ENV = "SENTI_ONNX_MODEL"
 FORCE_DEMO = os.environ.get("SENTI_FORCE_DEMO", "").lower() in {"1", "true", "yes"}
 ALLOW_FALLBACK = os.environ.get("SENTI_FALLBACK", "1").lower() not in {"0", "false", "no"}
+
+
+def _find_local_onnx() -> Optional[tuple[Path, Path]]:
+    """查找本地 ONNX 量化模型及同目录下的分词器文件。"""
+    candidates: List[Path] = []
+    env = os.environ.get(ONNX_MODEL_ENV)
+    if env:
+        candidates.append(Path(env).expanduser())
+    else:
+        candidates.extend([
+            ROOT / "model" / "model_int8.onnx",
+            ROOT.parent / "model" / "model_int8.onnx",
+        ])
+
+    for onnx_path in candidates:
+        tok_path = onnx_path.with_name("tokenizer.json")
+        if onnx_path.is_file() and tok_path.is_file():
+            return onnx_path, tok_path
+    return None
 
 
 def _has_module(name: str) -> bool:
@@ -193,8 +224,8 @@ class BaseAdapter:
 
 class SnowNlpAdapter(BaseAdapter):
     id = "snownlp"
-    name = "SnowNLP"
-    subtitle = "词典 + 朴素贝叶斯"
+    name = "传统词频模型"
+    subtitle = "词典 + 统计概率"
     demo_factory = SnowNlpBaseline
     install_hint = "pip install snownlp"
 
@@ -212,46 +243,65 @@ class SnowNlpAdapter(BaseAdapter):
 
     def infer(self, texts: List[str]) -> List[RawPrediction]:
         from snownlp import SnowNLP
+        from snownlp.sentiment import classifier as snow_classifier
 
         out: List[RawPrediction] = []
         for text in texts:
             s = SnowNLP(text)
             score = float(s.sentiments)
             keywords: List[str] = []
+            hits: List[Dict] = []
             try:
                 keywords = [str(k) for k in s.keywords(6)]
+                for word in keywords:
+                    if not snow_classifier.handle(word):
+                        continue
+                    diff = round(float(SnowNLP(word).sentiments) - 0.5, 3)
+                    if abs(diff) >= 0.08:
+                        hits.append({"word": word, "weight": diff})
             except Exception:  # noqa: BLE001 - 关键词失败不影响主分数
                 keywords = []
+                hits = []
             out.append(RawPrediction(score=score, detail={
                 "kind": "real",
                 "keywords": keywords,
-                "hits": [],
+                "hits": hits,
                 "features": [],
-                "explain": "SnowNLP 朴素贝叶斯输出",
+                "explain": "传统词频统计输出",
             }))
         return out
 
 
 class BertAdapter(BaseAdapter):
     id = "bert"
-    name = "BERT-base-chinese"
-    subtitle = "预训练语言模型 · 情感分类头"
+    name = "上下文语义模型"
+    subtitle = "预训练语言模型 · 语境理解"
     demo_factory = BertBaseline
     install_hint = (
-        "pip install torch transformers，并准备微调权重："
-        "python scripts/train_bert.py（或设置 SENTI_BERT_MODEL）"
+        "pip install onnxruntime tokenizers numpy，并确保 model/model_int8.onnx 存在；"
+        "或安装 torch transformers 并设置 SENTI_BERT_MODEL"
     )
 
     def __init__(self) -> None:
         super().__init__()
+        self._backend: Optional[str] = None
         self._model = None
         self._tokenizer = None
+        self._ort_session = None
+        self._ort_input_names: set[str] = set()
         self._device = "cpu"
         self._positive_index: Optional[int] = None
         self._neutral_index: Optional[int] = None
         self._target: Optional[str] = None
 
+    def _onnx_ready(self) -> Optional[tuple[Path, Path]]:
+        if not (_has_module("onnxruntime") and _has_module("tokenizers") and _has_module("numpy")):
+            return None
+        return _find_local_onnx()
+
     def check_available(self) -> bool:
+        if self._onnx_ready() is not None:
+            return True
         if not (_has_module("torch") and _has_module("transformers")):
             return False
         target = _bert_target()
@@ -264,11 +314,32 @@ class BertAdapter(BaseAdapter):
         return True
 
     def version(self) -> str:
+        if self._onnx_ready() is not None:
+            return f"onnxruntime {_module_version('onnxruntime')} (INT8)"
         transformer_ver = _module_version("transformers")
         torch_ver = _module_version("torch")
         return f"transformers {transformer_ver} / torch {torch_ver}"
 
     def load(self) -> None:
+        onnx_pair = self._onnx_ready()
+        if onnx_pair is not None:
+            import onnxruntime as ort
+            from tokenizers import Tokenizer
+
+            onnx_path, tok_path = onnx_pair
+            max_length = int(os.environ.get("SENTI_BERT_MAX_LEN", "256"))
+            tokenizer = Tokenizer.from_file(str(tok_path))
+            tokenizer.enable_truncation(max_length=max_length)
+            session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+
+            self._tokenizer = tokenizer
+            self._ort_session = session
+            self._ort_input_names = {item.name for item in session.get_inputs()}
+            self._target = str(onnx_path)
+            self._backend = "onnx"
+            log.info("loading ONNX semantic model from %s", onnx_path)
+            return
+
         import torch
         from transformers import AutoConfig, AutoModelForSequenceClassification, AutoTokenizer
 
@@ -313,6 +384,7 @@ class BertAdapter(BaseAdapter):
                 f"无法从模型标签 {id2label} 识别正面类别；"
                 f"请在 {target}/label_map.json 中显式声明。"
             )
+        self._backend = "torch"
         log.info("BERT labels=%s positive=%s neutral=%s device=%s",
                  id2label, self._positive_index, self._neutral_index, self._device)
 
@@ -335,11 +407,132 @@ class BertAdapter(BaseAdapter):
             return 1
         return None
 
+    def _run_onnx_probs(self, texts: List[str]) -> List[float]:
+        import numpy as np
+
+        if self._ort_session is None or self._tokenizer is None:
+            raise RuntimeError("ONNX 语义模型尚未加载")
+
+        batch_size = int(os.environ.get("SENTI_BERT_BATCH", "16"))
+        probs_out: List[float] = []
+        for start in range(0, len(texts), batch_size):
+            chunk = texts[start:start + batch_size]
+            encodings = [self._tokenizer.encode(t) for t in chunk]
+            max_len = max(len(enc.ids) for enc in encodings)
+
+            input_ids = np.zeros((len(encodings), max_len), dtype=np.int64)
+            attention_mask = np.zeros((len(encodings), max_len), dtype=np.int64)
+            token_type_ids = np.zeros((len(encodings), max_len), dtype=np.int64)
+            for idx, enc in enumerate(encodings):
+                seq_len = len(enc.ids)
+                input_ids[idx, :seq_len] = enc.ids
+                attention_mask[idx, :seq_len] = enc.attention_mask
+                token_type_ids[idx, :seq_len] = enc.type_ids
+
+            feed = {
+                "input_ids": input_ids,
+                "attention_mask": attention_mask,
+            }
+            if "token_type_ids" in self._ort_input_names:
+                feed["token_type_ids"] = token_type_ids
+
+            raw_logits = self._ort_session.run(["logits"], feed)[0]
+            if not isinstance(raw_logits, np.ndarray):
+                raise TypeError(f"模型输出类型异常：{type(raw_logits)}")
+            exp_logits = np.exp(raw_logits - np.max(raw_logits, axis=1, keepdims=True))
+            probs = exp_logits / np.sum(exp_logits, axis=1, keepdims=True)
+            # id2label: 0 -> Negative, 1 -> Positive
+            probs_out.extend(float(row[1]) for row in probs)
+        return probs_out
+
+    @staticmethod
+    def _segment_for_evidence(text: str) -> List[str]:
+        if _has_module("snownlp"):
+            from snownlp import SnowNLP
+
+            raw_words = [w for w in SnowNLP(text).words if w.strip()]
+        else:
+            raw_words = re.findall(r"[\u4e00-\u9fffA-Za-z0-9]+", text)
+        return [w for w in raw_words if re.search(r"[\u4e00-\u9fffA-Za-z0-9]", w)][:48]
+
+    @staticmethod
+    def _extract_context_features(text: str) -> List[str]:
+        clauses = [c.strip() for c in _CLAUSE_RE.split(text) if c.strip()]
+        features: List[str] = []
+        for idx, clause in enumerate(clauses):
+            scan = _scan(clause)
+            features.extend(scan["features"])
+            if idx == 0 and re.search(r"(虽然|尽管|虽)", clause):
+                features.append("contrast")
+            if re.search(r"(但是|但|不过|然而|可是|却|只是)", clause):
+                features.append("contrast")
+            if any(c in clause for c in lexicon.SARCASM_STRONG):
+                features.append("sarcasm")
+            elif _RHETORICAL_RE.search(clause):
+                features.append("rhetorical")
+        return _feature_text(list(dict.fromkeys(features)))[:4]
+
+    def _extract_onnx_evidence(self, text: str, orig_pos: float) -> tuple[List[str], List[Dict], List[str]]:
+        words = self._segment_for_evidence(text)
+        masked_texts: List[str] = []
+        cursor = 0
+        for word in words:
+            pos = text.find(word, cursor)
+            if pos != -1:
+                masked_texts.append(text[:pos] + text[pos + len(word):])
+                cursor = pos + len(word)
+            else:
+                masked_texts.append(text.replace(word, "", 1))
+
+        impacts: List[tuple[str, float]] = []
+        if masked_texts:
+            masked_probs = self._run_onnx_probs(masked_texts)
+            seen: set[str] = set()
+            for word, masked_pos in zip(words, masked_probs):
+                delta = round(orig_pos - masked_pos, 3)
+                if abs(delta) >= 0.02 and word not in seen:
+                    seen.add(word)
+                    impacts.append((word, delta))
+            impacts.sort(key=lambda item: abs(item[1]), reverse=True)
+            impacts = impacts[:5]
+
+        keywords = [w for w, _ in impacts]
+        hits = [{"word": w, "weight": d} for w, d in impacts]
+        features = self._extract_context_features(text)
+        return keywords, hits, features
+
+    def _infer_onnx(self, texts: List[str]) -> List[RawPrediction]:
+        probs = self._run_onnx_probs(texts)
+        if len(texts) == 1:
+            p_pos = probs[0]
+            keywords, hits, features = self._extract_onnx_evidence(texts[0], p_pos)
+            return [RawPrediction(score=p_pos, detail={
+                "kind": "real",
+                "keywords": keywords,
+                "hits": hits,
+                "features": features,
+                "explain": "上下文语义模型输出",
+            })]
+
+        return [
+            RawPrediction(score=p_pos, detail={
+                "kind": "real",
+                "keywords": [],
+                "hits": [],
+                "features": [],
+                "explain": "上下文语义模型输出",
+            })
+            for p_pos in probs
+        ]
+
     def infer(self, texts: List[str]) -> List[RawPrediction]:
+        if self._backend == "onnx":
+            return self._infer_onnx(texts)
+
         import torch
 
         if self._model is None or self._tokenizer is None:
-            raise RuntimeError("BERT 模型尚未加载")
+            raise RuntimeError("上下文语义模型尚未加载")
         batch_size = int(os.environ.get("SENTI_BERT_BATCH", "16"))
         max_length = int(os.environ.get("SENTI_BERT_MAX_LEN", "256"))
         out: List[RawPrediction] = []
@@ -365,7 +558,7 @@ class BertAdapter(BaseAdapter):
                     "keywords": [],
                     "hits": [],
                     "features": [],
-                    "explain": "BERT 分类头输出",
+                    "explain": "上下文语义模型输出",
                 }))
         return out
 
@@ -405,7 +598,7 @@ class ModelRegistry:
                 }
                 for i in infos
             ],
-            "bert_target": _bert_target(),
+            "bert_target": str(onnx_pair[0]) if (onnx_pair := _find_local_onnx()) else _bert_target(),
         }
 
 

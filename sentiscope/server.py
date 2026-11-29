@@ -22,6 +22,7 @@ import json
 import logging
 import mimetypes
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -33,16 +34,50 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
+ROOT = Path(__file__).resolve().parent
+
+
+def _maybe_enter_venv() -> None:
+    if "--demo" in sys.argv or sys.prefix != sys.base_prefix:
+        return
+    if os.environ.get("ZH_SARCASM_PORTABLE") == "1" or os.environ.get("SENTI_VENV_CHECKED") == "1":
+        return
+    rel_py = "Scripts/python.exe" if os.name == "nt" else "bin/python"
+    for venv_dir in (ROOT / ".venv", ROOT.parent / ".venv"):
+        venv_py = venv_dir / rel_py
+        if venv_py.is_file():
+            env = os.environ.copy()
+            env["SENTI_VENV_CHECKED"] = "1"
+            result = subprocess.run([str(venv_py), str(Path(__file__).resolve()), *sys.argv[1:]], env=env, check=False)
+            sys.exit(result.returncode)
+
+
+_maybe_enter_venv()
+
 # --demo 必须在导入 models 之前生效
 if "--demo" in sys.argv:
     os.environ["SENTI_FORCE_DEMO"] = "1"
 
-from models import ModelRegistry, binary_metrics, split_sentences  # noqa: E402
-from models.adapters import ModelRun  # noqa: E402
-from models.demo import detect_divergence_hint  # noqa: E402
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-ROOT = Path(__file__).resolve().parent
+from models import ModelRegistry, binary_metrics, split_sentences
+from models.adapters import ModelRun
+from models.demo import detect_divergence_hint
+
 STATIC_DIR = ROOT / "static"
+STATIC_MIME_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".ico": "image/x-icon",
+}
 DATA_DIR = ROOT / "data"
 BENCHMARK_FILE = DATA_DIR / "benchmark.jsonl"
 SAMPLES_FILE = DATA_DIR / "samples.json"
@@ -154,8 +189,8 @@ def _agreement(s: Dict[str, Any], b: Dict[str, Any], text: str) -> Dict[str, Any
             note = f"两个模型都判为{s['label_text']}，分歧指数仅 {round(delta * 100)}。"
     else:
         headline = f"结论分歧：{s['label_text']} vs {b['label_text']}"
-        note = (f"SnowNLP 判为{s['label_text']}（{round(s['score'] * 100)}），"
-                f"BERT 判为{b['label_text']}（{round(b['score'] * 100)}）。")
+        note = (f"传统词频模型判为{s['label_text']}（{round(s['score'] * 100)}），"
+                f"上下文语义模型判为{b['label_text']}（{round(b['score'] * 100)}）。")
         hint = detect_divergence_hint(text)
         if hint:
             note += hint
@@ -500,9 +535,11 @@ class Handler(BaseHTTPRequestHandler):
         if not file_path.is_file():
             self._error(HTTPStatus.NOT_FOUND, "资源不存在")
             return
-        content_type = mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
-        if content_type.startswith("text/") or content_type in {"application/javascript", "application/json"}:
-            content_type += "; charset=utf-8"
+        content_type = STATIC_MIME_TYPES.get(file_path.suffix.lower())
+        if content_type is None:
+            content_type = mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
+            if content_type.startswith("text/") or content_type in {"application/javascript", "application/json"}:
+                content_type += "; charset=utf-8"
         body = file_path.read_bytes()
         cache = "no-store" if file_path.name == "index.html" else "no-cache"
         self._send(HTTPStatus.OK, body, content_type, {"Cache-Control": cache})

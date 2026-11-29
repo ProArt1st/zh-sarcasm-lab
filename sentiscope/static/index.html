@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="SentiScope · 在同一段中文文本上对比 SnowNLP 与 BERT-base-chinese 的情感判断，支持逐句对照、批量分析与基准评测。" />
-  <title>SentiScope · SnowNLP × BERT 情感分析对照台</title>
+  <meta name="description" content="SentiScope · 在同一段中文文本上对比传统词频模型与上下文语义模型的情感判断，支持逐句对照、批量分析与基准评测。" />
+  <title>SentiScope · 中文情感识别对照台</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <script>
     (() => {
@@ -147,13 +147,13 @@
                 <circle cx="220" cy="90" r="4" fill="var(--bert)"/>
                 <circle cx="180" cy="90" r="15" style="fill:var(--surface);stroke:var(--line)" stroke-width="1"/>
                 <text x="180" y="94" text-anchor="middle" class="svg-vs" style="fill:var(--muted)">VS</text>
-                <text x="140" y="166" text-anchor="middle" class="svg-label" style="fill:var(--snow)">SnowNLP</text>
-                <text x="220" y="166" text-anchor="middle" class="svg-label" style="fill:var(--bert)">BERT</text>
+                <text x="140" y="166" text-anchor="middle" class="svg-label" style="fill:var(--snow)">词频模型</text>
+                <text x="220" y="166" text-anchor="middle" class="svg-label" style="fill:var(--bert)">语义模型</text>
               </svg>
             </div>
             <span class="kicker">READY</span>
             <h2>一段文本，两种判断</h2>
-            <p>SnowNLP 用词典与朴素贝叶斯快速打分，BERT 从上下文里读语气。输入一段中文，看看它们是否同意。</p>
+            <p>传统词频模型按词袋统计快速打分，上下文语义模型结合整句语境读语气。输入一段中文，看看它们是否同意。</p>
             <div class="empty-actions">
               <button class="btn btn-soft" type="button" data-fill-sample="0">试一个好评</button>
               <button class="btn btn-soft" type="button" data-fill-sample="2">试一个反讽</button>
@@ -224,12 +224,6 @@
       </div>
       <div id="benchBody"></div>
     </section>
-
-    <footer class="site-foot">
-      <span>SentiScope 1.0</span>
-      <span>本地运行 · 文本不出本机</span>
-      <span>SnowNLP × bert-base-chinese</span>
-    </footer>
   </main>
 
   <!-- ======================= 接入指南 ======================= -->
@@ -250,21 +244,19 @@
       <div class="setup-step">
         <span class="step-no">1</span>
         <div class="step-body">
-          <h3>安装 Python 依赖</h3>
+          <h3>安装轻量依赖</h3>
           <pre><code>pip install -r requirements.txt</code></pre>
-          <p class="micro">CPU 环境同样可以运行；首次加载 BERT 会慢一些。</p>
+          <p class="micro">CPU 环境即可流畅运行；也可直接复用项目根目录的 .venv。</p>
         </div>
       </div>
 
       <div class="setup-step">
         <span class="step-no">2</span>
         <div class="step-body">
-          <h3>准备 BERT 权重</h3>
-          <p><code>bert-base-chinese</code> 只是基座模型，本身没有情感分类头，需要先微调：</p>
-          <pre><code>python scripts/train_bert.py --output checkpoints/bert-base-chinese-chnsenticorp</code></pre>
-          <p>或者直接指向一个已经微调好的本地目录 / Hugging Face 模型：</p>
-          <pre><code>set SENTI_BERT_MODEL=你的模型ID或本地路径</code></pre>
-          <p class="micro">权重目录中若包含 <code>label_map.json</code>，会优先按它映射正/负面标签。</p>
+          <h3>准备离线模型权重</h3>
+          <p>将量化模型 <code>model_int8.onnx</code> 与 <code>tokenizer.json</code> 放入根目录 <code>model/</code>，即可自动启用上下文语义模型；或通过环境变量指定路径：</p>
+          <pre><code>set SENTI_ONNX_MODEL=model\model_int8.onnx</code></pre>
+          <p class="micro">如需使用 PyTorch 权重，也可通过 <code>SENTI_BERT_MODEL</code> 指向对应模型目录。</p>
         </div>
       </div>
 
@@ -273,13 +265,13 @@
         <div class="step-body">
           <h3>重启并预加载</h3>
           <pre><code>python server.py --preload</code></pre>
-          <p class="micro">打开页面右上角的状态会变为「真实模型」，演示横幅自动消失。</p>
+          <p class="micro">打开页面右上角的状态会变为「真实」，演示横幅自动消失。</p>
         </div>
       </div>
 
       <div class="dialog-note">
         <strong>关于演示模式</strong>
-        <p>未检测到依赖或权重时，分数由内置离线基线生成：一个偏词典累加，一个偏分句语境规则。它们不是真实 SnowNLP / BERT 的输出，只用于预览交互和对比流程，不应作为模型结论引用。</p>
+        <p>未检测到依赖或权重时，分数由内置离线基线生成：一个偏词典累加，一个偏分句语境规则。它们不是真实模型输出，只用于预览交互和对比流程，不应作为模型结论引用。</p>
       </div>
     </div>
   </dialog>

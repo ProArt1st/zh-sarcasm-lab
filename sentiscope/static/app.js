@@ -252,10 +252,11 @@
     }
     wrap.innerHTML = state.health.models.map((m) => {
       const real = Boolean(m.available);
+      const tagHtml = real ? "" : `<span class="chip-tag">演示</span>`;
       return `<button class="engine-chip ${real ? "is-real" : "is-demo"}" type="button"
         data-open-guide title="${esc(m.name)} · ${esc(m.version)}${m.hint ? ` · ${esc(m.hint)}` : ""}">
         <span class="dot"></span><span class="chip-name">${esc(m.name)}</span>
-        <span class="chip-tag">${real ? "真实" : "演示"}</span>
+        ${tagHtml}
       </button>`;
     }).join("");
   }
@@ -274,7 +275,7 @@
     if (state.health.mode === "mixed") {
       text.textContent = "部分模型尚未就绪：未加载的模型暂由内置离线基线代替，结果会标注来源。";
     } else {
-      text.textContent = "当前为离线演示模式：未检测到 snownlp / transformers，分数由内置基线生成，仅用于预览界面与流程。";
+      text.textContent = "当前为离线演示模式：未检测到完整依赖或模型，分数由内置基线生成，仅用于预览界面与流程。";
     }
   }
 
@@ -457,8 +458,8 @@
         </div>
       </div>
       <div class="verdict-side">
-        <div class="verdict-stat"><strong>${s.score === null || s.score === undefined ? "—" : pct(s.score)}<small>${s.score === null || s.score === undefined ? "" : "%"}</small></strong><span>SNOWNLP 正向</span></div>
-        <div class="verdict-stat"><strong>${b.score === null || b.score === undefined ? "—" : pct(b.score)}<small>${b.score === null || b.score === undefined ? "" : "%"}</small></strong><span>BERT 正向</span></div>
+        <div class="verdict-stat"><strong>${s.score === null || s.score === undefined ? "—" : pct(s.score)}<small>${s.score === null || s.score === undefined ? "" : "%"}</small></strong><span>词频模型 正向</span></div>
+        <div class="verdict-stat"><strong>${b.score === null || b.score === undefined ? "—" : pct(b.score)}<small>${b.score === null || b.score === undefined ? "" : "%"}</small></strong><span>语义模型 正向</span></div>
         <div class="verdict-stat"><strong>${a.index === null || a.index === undefined ? "—" : a.index}</strong><span>分歧指数</span></div>
       </div>
     </section>`;
@@ -476,7 +477,10 @@
     keywords.slice(0, 5).forEach((word) => {
       const weight = weights[word];
       const cls = weight > 0 ? "up" : weight < 0 ? "down" : "";
-      chips.push(`<span class="evidence-chip ${cls}">${esc(word)}</span>`);
+      const valText = typeof weight === "number" && weight !== 0
+        ? ` ${weight > 0 ? "+" : ""}${weight.toFixed(2)}`
+        : "";
+      chips.push(`<span class="evidence-chip ${cls}" title="${esc(word)}${valText}">${esc(word)}${valText}</span>`);
     });
     features.slice(0, 3).forEach((feature) => {
       chips.push(`<span class="evidence-chip">${esc(feature)}</span>`);
@@ -485,7 +489,7 @@
     const label = keywords.length ? "命中线索" : "语境线索";
     if (!chips.length) {
       const hint = model.id === "bert"
-        ? (model.source === "real" ? "BERT 不提供词级证据，按整段语境判断" : "未命中情感词，按分句语境判断")
+        ? (model.source === "real" ? "多处语境一致支撑，不依赖单一关键词" : "未命中情感词，按分句语境判断")
         : "未命中情感词，按整段统计判断";
       return `<div class="model-evidence"><div class="evidence-label">${label}</div><span class="evidence-empty">${hint}</span></div>`;
     }
@@ -497,15 +501,18 @@
 
   function modelCard(model, id) {
     const isBert = id === "bert";
-    const letter = isBert ? "B" : "S";
+    const letter = isBert ? "语" : "词";
     const klass = isBert ? "model-bert" : "model-snow";
     const source = sourceClass(model.source);
+    const sourcePill = model.source === "real"
+      ? ""
+      : `<span class="source-pill ${source}">${esc(model.source_label || sourceLabel(model.source))}</span>`;
     const head = `<header class="model-head">
       <div class="model-id">
         <span class="model-logo">${letter}</span>
         <div><h3>${esc(model.name)}</h3><p>${esc(model.subtitle)}</p></div>
       </div>
-      <span class="source-pill ${source}">${esc(model.source_label || sourceLabel(model.source))}</span>
+      ${sourcePill}
     </header>`;
 
     if (model.error) {
@@ -573,11 +580,11 @@
           <div class="scale-connect" style="left:${left}%;width:${width}%"></div>
           <div class="scale-marker snow" style="left:${sp}%">
             <span class="marker-line"></span><span class="marker-pin"></span>
-            <span class="marker-label">S ${sp}</span>
+            <span class="marker-label">词 ${sp}</span>
           </div>
           <div class="scale-marker bert" style="left:${bp}%">
             <span class="marker-line"></span><span class="marker-pin"></span>
-            <span class="marker-label">B ${bp}</span>
+            <span class="marker-label">语 ${bp}</span>
           </div>` : ""}
         <div class="scale-ticks">
           <span>负面 0</span><span class="q1">40</span><span class="mid">中性</span><span class="q3">60</span><span>正面 100</span>
@@ -626,7 +633,7 @@
       </div>
       <div class="table-scroll">
         <table class="compare-table" id="sentenceTable">
-          <thead><tr><th>句子</th><th>SnowNLP</th><th>BERT</th><th>Δ</th><th>结论</th></tr></thead>
+          <thead><tr><th>句子</th><th>传统词频</th><th>上下文语义</th><th>Δ</th><th>结论</th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
       </div>
@@ -753,7 +760,7 @@
         <div class="stat-tile"><span>样本数</span><strong>${data.count}</strong><em>一次推理批次</em></div>
         <div class="stat-tile"><span>一致率</span><strong>${sum.agreement_rate == null ? "—" : pct(sum.agreement_rate)}<small>${sum.agreement_rate == null ? "" : "%"}</small></strong><em>三档判定相同</em></div>
         <div class="stat-tile"><span>平均 |Δ|</span><strong>${sum.mean_abs_delta == null ? "—" : pct(sum.mean_abs_delta)}</strong><em>分数差（百分点）</em></div>
-        <div class="stat-tile"><span>正向占比</span><strong>${sum.positive_rate_snownlp == null ? "—" : pct(sum.positive_rate_snownlp)}<small>${sum.positive_rate_snownlp == null ? "" : `% / ${pct(sum.positive_rate_bert)}%`}</small></strong><em>SnowNLP / BERT</em></div>
+        <div class="stat-tile"><span>正向占比</span><strong>${sum.positive_rate_snownlp == null ? "—" : pct(sum.positive_rate_snownlp)}<small>${sum.positive_rate_snownlp == null ? "" : `% / ${pct(sum.positive_rate_bert)}%`}</small></strong><em>词频 / 语义</em></div>
       </div>
       <div class="panel chart-panel">
         <div class="chart-head">
@@ -765,7 +772,7 @@
           <span><i style="background:var(--pos)"></i>结论一致</span>
           <span><i style="background:var(--amber)"></i>结论分歧</span>
           <span><i style="background:var(--line-strong);border-radius:1px;height:1px;width:12px"></i>对角线 = 两模型同分</span>
-          <span>右下方 = SnowNLP 更乐观</span>
+          <span>右下方 = 词频模型更乐观</span>
         </div>
       </div>`;
 
@@ -780,7 +787,7 @@
         </div>
         <div class="batch-table-wrap">
           <table class="data-table">
-            <thead><tr><th class="col-index">#</th><th>文本</th><th>SnowNLP</th><th>BERT</th><th>Δ</th><th>一致性</th></tr></thead>
+            <thead><tr><th class="col-index">#</th><th>文本</th><th>传统词频</th><th>上下文语义</th><th>Δ</th><th>一致性</th></tr></thead>
             <tbody>${rows.map(batchRow).join("")}</tbody>
           </table>
         </div>
@@ -892,12 +899,12 @@
     ctx.fillStyle = muted;
     ctx.font = '10px "Segoe UI", "Microsoft YaHei", sans-serif';
     ctx.textAlign = "right";
-    ctx.fillText("SnowNLP 正向概率 →", w - pad.r, h - 5);
+    ctx.fillText("词频模型 正向概率 →", w - pad.r, h - 5);
     ctx.save();
     ctx.translate(12, pad.t + 4);
     ctx.rotate(-Math.PI / 2);
     ctx.textAlign = "right";
-    ctx.fillText("BERT 正向概率 →", 0, 0);
+    ctx.fillText("语义模型 正向概率 →", 0, 0);
     ctx.restore();
   }
 
@@ -910,7 +917,7 @@
       return;
     }
     const csv = toCsv(
-      ["序号", "文本", "SnowNLP分数", "SnowNLP判定", "BERT分数", "BERT判定", "绝对差", "一致性"],
+      ["序号", "文本", "传统词频分数", "传统词频判定", "上下文语义分数", "上下文语义判定", "绝对差", "一致性"],
       rows.map((row) => [
         row.index,
         row.text,
@@ -981,9 +988,15 @@
   function benchCard(entry, isBert) {
     const metric = entry.metrics;
     const klass = isBert ? "bert" : "";
+    const metaText = entry.source === "real"
+      ? (entry.latency_ms ? `${latency(entry.latency_ms)} ms` : "")
+      : `${esc(entry.source_label)}${entry.latency_ms ? ` · ${latency(entry.latency_ms)} ms` : ""}`;
+    const sourcePill = entry.source === "real"
+      ? ""
+      : `<span class="source-pill ${sourceClass(entry.source)}">${esc(entry.source_label)}</span>`;
     const head = `<header class="bench-card-head">
-      <div><h3>${esc(entry.name)}</h3><p>${esc(entry.source_label)}${entry.latency_ms ? ` · ${latency(entry.latency_ms)} ms` : ""}</p></div>
-      <span class="source-pill ${sourceClass(entry.source)}">${esc(entry.source_label)}</span>
+      <div><h3>${esc(entry.name)}</h3><p>${metaText}</p></div>
+      ${sourcePill}
     </header>`;
     if (!metric) {
       return `<article class="bench-card ${klass}">${head}<div class="model-error">${esc(entry.error || "模型没有返回评测结果")}</div></article>`;
@@ -1026,8 +1039,8 @@
     const disagrees = data.agreement?.disagreements ?? 0;
     let leader;
     if (Math.abs(diff) < 0.05) leader = "两个模型的准确率基本持平";
-    else if (diff > 0) leader = `<strong>BERT 准确率领先 ${diff.toFixed(1)} 个百分点</strong>`;
-    else leader = `<strong>SnowNLP 准确率领先 ${Math.abs(diff).toFixed(1)} 个百分点</strong>`;
+    else if (diff > 0) leader = `<strong>上下文语义模型准确率领先 ${diff.toFixed(1)} 个百分点</strong>`;
+    else leader = `<strong>传统词频模型准确率领先 ${Math.abs(diff).toFixed(1)} 个百分点</strong>`;
     const demo = data.mode === "live" ? "" : "（演示基线，仅示意流程）";
     return `${leader}${demo}；两者在 ${shared} 条样本上同时判错，${disagrees} 条样本结论不一致。`;
   }
@@ -1046,7 +1059,7 @@
     };
     const modeNote = data.mode === "live"
       ? "当前为真实模型输出，指标反映实际表现。"
-      : "当前为离线演示基线，以下指标仅用于展示评测流程，不代表真实 SnowNLP / BERT 性能。";
+      : "当前为离线演示基线，以下指标仅用于展示评测流程，不代表真实模型性能。";
 
     body.innerHTML = `
       <section class="panel bench-overview">
@@ -1085,7 +1098,7 @@
           <div class="bench-actions">
             <button class="export-btn" type="button" data-export="bench">导出 CSV</button>
             <div class="filter-row" id="benchFilters">
-              ${[["all", "全部"], ["disagree", "仅分歧"], ["snowwrong", "SnowNLP 错"], ["bertwrong", "BERT 错"]].map(([key, label]) => `
+              ${[["all", "全部"], ["disagree", "仅分歧"], ["snowwrong", "词频模型 错"], ["bertwrong", "语义模型 错"]].map(([key, label]) => `
                 <button class="filter-btn ${state.benchFilter === key ? "is-active" : ""}" type="button" data-bench-filter="${key}">
                   ${label} <span style="opacity:.65">${counts[key]}</span>
                 </button>`).join("")}
@@ -1094,7 +1107,7 @@
         </div>
         <div class="bench-table-wrap">
           <table class="data-table bench-table">
-            <thead><tr><th class="col-index">#</th><th>文本</th><th>标注</th><th>SnowNLP</th><th>BERT</th><th>一致性</th></tr></thead>
+            <thead><tr><th class="col-index">#</th><th>文本</th><th>标注</th><th>传统词频</th><th>上下文语义</th><th>一致性</th></tr></thead>
             <tbody id="benchRows"></tbody>
           </table>
         </div>
@@ -1156,7 +1169,7 @@
     if (!state.bench) return;
     const rows = state.bench.rows;
     const csv = toCsv(
-      ["序号", "文本", "人工标注", "难度", "SnowNLP分数", "SnowNLP判定", "SnowNLP正确", "BERT分数", "BERT判定", "BERT正确", "一致性"],
+      ["序号", "文本", "人工标注", "难度", "传统词频分数", "传统词频判定", "传统词频正确", "上下文语义分数", "上下文语义判定", "上下文语义正确", "一致性"],
       rows.map((row) => [
         row.index,
         row.text,
