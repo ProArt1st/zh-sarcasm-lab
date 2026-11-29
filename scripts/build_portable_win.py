@@ -26,12 +26,12 @@ WHEEL_REQUIREMENTS = [
     "numpy>=1.24.0",
 ]
 
-LAUNCH_BAT = """@echo off
+LAUNCH_BAT_TEMPLATE = """@echo off
 chcp 65001 >nul
 cd /d "%~dp0"
 set ZH_SARCASM_PORTABLE=1
-echo 正在启动中文情感识别小工具，请勿关闭此窗口...
-"%~dp0python\\python.exe" "%~dp0backend\\server.py"
+echo 正在启动{title}，请勿关闭此窗口...
+"%~dp0python\\python.exe" "%~dp0{script_path}"{args}
 if errorlevel 1 (
     echo.
     echo 启动异常，请检查上方提示信息。
@@ -198,6 +198,14 @@ def _prune_site_packages(site_packages: Path) -> None:
             shutil.rmtree(test_dir)
 
 
+def _write_launcher(filename: str, title: str, script_path: str, args: str = "") -> None:
+    bat_path = OUT_DIR / filename
+    arg_suffix = f" {args}" if args else ""
+    content = LAUNCH_BAT_TEMPLATE.format(title=title, script_path=script_path, args=arg_suffix)
+    with bat_path.open("w", encoding="utf-8", newline="\r\n") as f:
+        f.write(content)
+
+
 def _copy_project_files() -> None:
     print("4. 拷贝项目代码、前端页面与离线模型...")
     shutil.copytree(
@@ -206,12 +214,27 @@ def _copy_project_files() -> None:
         ignore=shutil.ignore_patterns("__pycache__", "cache", "*.pyc"),
     )
     shutil.copytree(ROOT_DIR / "frontend", OUT_DIR / "frontend")
+    shutil.copytree(
+        ROOT_DIR / "sentiscope",
+        OUT_DIR / "sentiscope",
+        ignore=shutil.ignore_patterns(
+            "__pycache__",
+            ".venv",
+            "checkpoints",
+            "docs",
+            "scripts",
+            "start.bat",
+            "requirements.txt",
+            ".gitignore",
+            "README.md",
+            "*.pyc",
+        ),
+    )
     shutil.copytree(ROOT_DIR / "model", OUT_DIR / "model")
     shutil.copy2(ROOT_DIR / "config.json", OUT_DIR / "config.json")
 
-    bat_path = OUT_DIR / "启动演示.bat"
-    with bat_path.open("w", encoding="utf-8", newline="\r\n") as f:
-        f.write(LAUNCH_BAT)
+    _write_launcher("启动演示.bat", "SentiScope 中文情感识别对照台", "sentiscope\\server.py", "--open --preload")
+    _write_launcher("启动极简版.bat", "中文情感识别小工具（极简版）", "backend\\server.py")
 
 
 def _dir_size_mb(path: Path) -> float:
