@@ -25,6 +25,19 @@ if TYPE_CHECKING:
 
 MAX_BODY_BYTES = 1024 * 1024
 
+STATIC_MIME_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".ico": "image/x-icon",
+}
+
 FALLBACK_HTML = """<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -83,10 +96,12 @@ def make_handler(config: AppConfig, analyzer: SarcasmAnalyzer) -> type[BaseHTTPR
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "未找到请求的资源"})
                 return
 
-            mime_type, _ = mimetypes.guess_type(str(target))
-            content_type = mime_type or "application/octet-stream"
-            if content_type.startswith("text/") or content_type == "application/javascript":
-                content_type = f"{content_type}; charset=utf-8"
+            content_type = STATIC_MIME_TYPES.get(target.suffix.lower())
+            if content_type is None:
+                mime_type, _ = mimetypes.guess_type(str(target))
+                content_type = mime_type or "application/octet-stream"
+                if content_type.startswith("text/") or content_type == "application/javascript":
+                    content_type = f"{content_type}; charset=utf-8"
             self._send_bytes(HTTPStatus.OK, target.read_bytes(), content_type)
 
         def do_GET(self) -> None:

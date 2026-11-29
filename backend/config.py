@@ -15,7 +15,12 @@ CONFIG_PATH = ROOT_DIR / "config.json"
 
 
 def ensure_venv(script_path: Path) -> None:
-    """确保脚本运行在虚拟环境中；若未激活且存在 .venv 则自动切换拉起。"""
+    """确保脚本运行在虚拟环境或便携版环境中；若未激活且存在 .venv 则自动切换拉起。"""
+    if os.environ.get("ZH_SARCASM_PORTABLE") == "1":
+        return
+    portable_python = ROOT_DIR / "python" / "python.exe"
+    if portable_python.is_file() and Path(sys.executable).resolve() == portable_python.resolve():
+        return
     if sys.prefix != sys.base_prefix:
         return
     if os.environ.get("ZH_SARCASM_VENV_CHECKED") == "1":
