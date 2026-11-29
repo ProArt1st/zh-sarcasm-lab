@@ -1,0 +1,14 @@
+# SentiScope 真实模型依赖
+# 只预览界面 / 使用离线演示模式时，不需要安装任何依赖（仅 Python 标准库）。
+#
+# 安装：
+#   pip install -r requirements.txt
+#
+# CPU 环境：PyTorch 默认 wheel 即可；GPU 请按 https://pytorch.org 选择对应 CUDA 版本。
+# 国内网络可加镜像：-i https://pypi.tuna.tsinghua.edu.cn/simple
+
+snownlp>=0.12.3
+torch>=2.1
+transformers>=4.40
+datasets>=2.18
+accelerate>=0.30
