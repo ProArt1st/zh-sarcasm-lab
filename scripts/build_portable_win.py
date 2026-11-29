@@ -138,6 +138,65 @@ def _setup_python_runtime(embed_zip: Path) -> None:
                     if src is not None:
                         target.write_bytes(src.read())
 
+    _prune_site_packages(site_packages)
+
+
+def _prune_site_packages(site_packages: Path) -> None:
+    """清理离线推理用不到的联网组件、原始语料与旧版模型文件。"""
+    unused_packages = [
+        "hf_xet",
+        "huggingface_hub",
+        "httpx2",
+        "httpcore2",
+        "anyio",
+        "fsspec",
+        "filelock",
+        "click",
+        "tqdm",
+        "yaml",
+        "_yaml",
+        "idna",
+        "truststore",
+        "h11",
+    ]
+    for name in unused_packages:
+        pkg_dir = site_packages / name
+        if pkg_dir.is_dir():
+            shutil.rmtree(pkg_dir)
+        for meta_dir in site_packages.glob(f"{name.replace('_', '-')}*.dist-info"):
+            shutil.rmtree(meta_dir)
+        for meta_dir in site_packages.glob(f"{name}*.dist-info"):
+            shutil.rmtree(meta_dir)
+    for pth_file in site_packages.glob("*.py"):
+        if pth_file.name.startswith("_yaml"):
+            pth_file.unlink()
+
+    # snownlp 在 Python 3 下只读取 *.marshal.3，原始训练语料和 Python 2 文件可安全删除
+    snow_prune_files = [
+        "snownlp/seg/data.txt",
+        "snownlp/seg/seg.marshal",
+        "snownlp/sentiment/neg.txt",
+        "snownlp/sentiment/pos.txt",
+        "snownlp/sentiment/sentiment.marshal",
+        "snownlp/tag/199801.txt",
+        "snownlp/tag/tag.marshal",
+    ]
+    for rel_file in snow_prune_files:
+        target = site_packages / rel_file
+        if target.is_file():
+            target.unlink()
+
+    # onnxruntime 仅保留核心推理引擎
+    for sub in ("transformers", "quantization", "tools", "datasets"):
+        ort_sub = site_packages / "onnxruntime" / sub
+        if ort_sub.is_dir():
+            shutil.rmtree(ort_sub)
+
+    # 清理单元测试目录
+    for test_dir in site_packages.rglob("tests"):
+        if test_dir.is_dir():
+            shutil.rmtree(test_dir)
+
 
 def _copy_project_files() -> None:
     print("4. 拷贝项目代码、前端页面与离线模型...")
